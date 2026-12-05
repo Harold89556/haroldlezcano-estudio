@@ -275,7 +275,10 @@
     }
     if (paso.id === 'altura_escultura') return !!valor('tipo_escultura');
     if (paso.id === 'tamano_mural') return !!valor('mural_ancho') && !!valor('mural_alto');
-    if (paso.id === 'fotos') return !!valor('fotos_referencia');
+    if (paso.id === 'fotos') {
+      if (window.referenciasSubiendo && window.referenciasSubiendo()) return false;
+      return !!valor('fotos_referencia');
+    }
     if (paso.id === 'datos') return !!(valor('envio_nombre') || '').trim();
     if (paso.id === 'resumen') return true;
     return false;
@@ -432,7 +435,9 @@
     add(i18n('chip.nombre'), valor('envio_nombre'));
     const nota = trabajo === 'mural' ? i18n('precio.muralDetalle') : i18n('precio.ivaEnvio');
     const aviso = (esPintura() && window.NotaEnmarcado) ? NotaEnmarcado.html() : '';
-    return '<ul class="asistente-resumen">' + filas.join('') + '</ul>' + aviso + '<p class="asistente-precio" id="asistente-precio">' + precio + '</p><p class="vista-escala-nota">' + nota + '</p>';
+    const info = window.referenciasResumen ? window.referenciasResumen() : null;
+    const fotoAviso = (info && info.failed) ? ('<p class="foto-guia-aviso" id="foto-guia-aviso">' + i18n('form.fotoAvisoResumen', 'Si alguna foto no llegó al 100%, envialá en el chat de WhatsApp cuando se abra.') + '</p>') : '';
+    return '<ul class="asistente-resumen">' + filas.join('') + '</ul>' + aviso + fotoAviso + '<p class="asistente-precio" id="asistente-precio">' + precio + '</p><p class="vista-escala-nota">' + nota + '</p>';
   }
 
 
@@ -942,12 +947,10 @@
     }
     if (paso.id === 'fotos') {
       take($('step-fotos'));
-      const lab = document.querySelector('#step-fotos label[for="fotos_referencia"]');
-      if (lab) lab.textContent = trabajo === 'restauracion' ? 'Foto de la obra' : 'Imágenes de referencia';
-      const optSi = document.querySelector('#fotos_referencia option[value="Sí, quiero cargar fotos de guía"]');
-      if (optSi) optSi.textContent = trabajo === 'restauracion' ? 'Sí, quiero cargar una foto de la obra' : 'Sí, quiero cargar fotos de guía';
+      const lab = document.querySelector('#step-fotos label[for="fotos_guia"] span');
+      if (lab) lab.textContent = trabajo === 'restauracion' ? i18n('form.tengoFotoObra', 'Tengo una foto de la obra') : i18n('form.tengoFotoGuia', 'Tengo una foto guía para la obra');
       const up = document.querySelector('#step-fotos label[for="referencias_archivos"]');
-      if (up) up.textContent = trabajo === 'restauracion' ? 'Cargá una foto de la obra o de la imagen a restaurar' : 'Cargá la foto de guía o la imagen de referencia';
+      if (up) up.textContent = i18n('form.subirFoto', 'Subir foto');
     }
     if (paso.id === 'datos') {
       take($('step-envio'));
@@ -1025,6 +1028,10 @@
       sig.hidden = !mostrarSiguiente(paso);
       sig.disabled = !puedeSeguir(paso);
     }
+    const enviar = $('enviar-obra');
+    if (enviar && paso.id === 'resumen' && window.referenciasSubiendo && window.referenciasSubiendo()) {
+      enviar.disabled = true;
+    }
     if (paso.id === 'resumen' && $('asistente-precio') && $('precioFinal')) {
       $('asistente-precio').textContent = $('precioFinal').textContent;
     }
@@ -1067,6 +1074,11 @@
     cancelarAvance();
     const lista = pasos();
     const paso = lista[indice];
+    if (paso && paso.id === 'fotos' && window.referenciasSubiendo && window.referenciasSubiendo()) {
+      const st = $('referencias-estado');
+      if (st) st.textContent = i18n('form.fotoEsperar', 'Esperá a que terminen de cargar las fotos.');
+      return;
+    }
     if (!paso || !puedeSeguir(paso)) return;
     if (indice < lista.length - 1) {
       indice += 1;

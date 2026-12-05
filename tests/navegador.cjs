@@ -25,7 +25,7 @@ export async function readConfig(name){if(state.offline)throw Error('Offline');r
 export async function readGallery(){if(state.offline)throw Error('Offline');return state.gallery;}
 export async function saveConfig(name,value){state.config[name]=value;state.saved.push({name,value});}
 export async function saveGalleryBatch(items){for(const item of items){state.gallery=state.gallery.filter(i=>i.id!==item.id);state.gallery.push(item);}state.saved.push({items});}
-export async function uploadImage(file,path,progress){state.uploadAttempts++;if(state.failUpload||state.failAt===state.uploadAttempts)throw Error('Carga de prueba fallida');progress(100);const url='https://example.com/'+encodeURIComponent(path);state.uploads.push({name:file.name,type:file.type,size:file.size,path,url,bucket:'fotos'});return url;}export async function uploadReference(file,path,progress){state.uploadAttempts++;if(state.failReference||state.failAt===state.uploadAttempts)throw Error(state.failReferenceMessage||'Carga de referencia fallida');progress(100);const url='https://example.com/referencias/'+path;state.uploads.push({name:file.name,type:file.type,size:file.size,path,url,bucket:'referencias'});return url;}
+export async function uploadImage(file,path,progress){state.uploadAttempts++;if(state.failUpload||state.failAt===state.uploadAttempts)throw Error('Carga de prueba fallida');progress(100);const url='https://example.com/'+encodeURIComponent(path);state.uploads.push({name:file.name,type:file.type,size:file.size,path,url,bucket:'fotos'});return url;}export async function uploadReference(file,path,progress){state.uploadAttempts++;if(state.slowReference){progress(10);await new Promise(r=>setTimeout(r,state.slowReference));}progress(10);progress(55);progress(95);if(state.failReference||state.failAt===state.uploadAttempts)throw Error(state.failReferenceMessage||'Carga de referencia fallida');progress(100);const url='https://example.com/referencias/'+path;state.uploads.push({name:file.name,type:file.type,size:file.size,path,url,bucket:'referencias'});return url;}
 export async function deleteGalleryItem(item){state.gallery=state.gallery.filter(i=>i.id!==item.id);state.deleted.push(item.id);}
 export async function deleteStorageFile(path){state.deleted.push(path);}
 `;
@@ -68,6 +68,14 @@ async function quote(page){
  });
 }
 async function enviarPedido(page){ await page.evaluate(()=>window.enviarObra()); }
+async function marcarFotoGuia(page,on=true){
+  const box=page.locator('#fotos_guia');
+  if(on) await box.check(); else await box.uncheck();
+}
+async function esperarFotosOk(page,n=1){
+  await page.waitForFunction(n=>window.__mock.uploads.filter(u=>u.bucket==='referencias').length>=n && !window.referenciasSubiendo(),n);
+  await page.waitForSelector('.upload-preview.is-ok');
+}
 async function elegirAsistente(page,value){ await page.locator('#asistente-opciones .guia-card[data-value="'+value+'"]').click(); }
 async function abrirCarpetaAdmin(page,id){
  const folder=page.locator('.admin-album-folder[data-album="'+id+'"]');
@@ -92,20 +100,37 @@ let base;
   const {page,context,errors}=await session({offline:true});await quote(page);
   assert.equal(await page.textContent('#precioFinal'),'700.000 ₲');assert.match(await page.textContent('.nota'),/IVA incluido/);assert.ok(!/Base:|IVA:|Seña:/.test(await page.textContent('#desglose')));await page.evaluate(()=>{const e=document.getElementById('factura');e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));});await page.waitForFunction(()=>document.getElementById('precioFinal').textContent==='700.000 ₲');assert.match(await page.textContent('.nota'),/IVA incluido/);assert.equal(await page.locator('#mainGallery .gallery-item').count(),152);assert.deepEqual(errors,[]);await context.close();
  });
- await test('Picker: vistas previas, quitar, tamaño y asesoramiento',async()=>{
-  const {page,context}=await session();await quote(page);await page.setInputFiles('#referencias_archivos',[photo('uno.png'),photo('dos.png')]);
-  assert.equal(await page.locator('.upload-preview').count(),2);await page.locator('.upload-preview button').first().click();assert.equal(await page.locator('.upload-preview').count(),1);
+ await test('Picker: casilla, vistas previas, quitar y tamaño',async()=>{
+  const {page,context}=await session();await quote(page);
+  assert.equal(await page.locator('#fotos_guia').isChecked(),false);
+  assert.equal(await page.locator('#referencias-zona').isHidden(),true);
+  assert.equal(await page.locator('#referencias_archivos').isHidden(),true);
+  await marcarFotoGuia(page,true);
+  assert.equal(await page.locator('#referencias-zona').isVisible(),true);
+  assert.equal(await page.locator('.btn-subir-foto').isVisible(),true);
+  await page.setInputFiles('#referencias_archivos',[photo('uno.png'),photo('dos.png')]);
+  await esperarFotosOk(page,2);
+  assert.equal(await page.locator('.upload-preview').count(),2);await page.locator('.upload-preview button').last().click();assert.equal(await page.locator('.upload-preview').count(),1);
   await page.setInputFiles('#referencias_archivos',photo('grande.png',8*1024*1024+1));assert.match(await page.textContent('#referencias-estado'),/8 MB/);assert.equal(await page.locator('.upload-preview').count(),1);
-  await page.selectOption('#fotos_referencia','No, necesito asesoramiento');assert.equal(await page.inputValue('#fotos_referencia'),'Sí, quiero cargar fotos de guía');await context.close();
+  await marcarFotoGuia(page,false);
+  assert.equal(await page.locator('#referencias-zona').isHidden(),true);
+  assert.equal(await page.locator('.upload-preview').count(),0);
+  assert.equal(await page.inputValue('#fotos_referencia'),'No, necesito asesoramiento');
+  await context.close();
  });
- await test('Límite de cinco fotos y no envío sin archivo',async()=>{
-  const {page,context}=await session();await quote(page);await page.selectOption('#fotos_referencia','Sí, quiero cargar fotos de guía');await enviarPedido(page);assert.match(await page.textContent('#error-fotos_referencia'),/al menos/);
+ await test('Límite de cinco fotos y casilla oculta el botón',async()=>{
+  const {page,context}=await session();await quote(page);
+  assert.equal(await page.locator('#referencias-zona').isHidden(),true);
+  await marcarFotoGuia(page,true);
   await page.setInputFiles('#referencias_archivos',Array.from({length:6},(_,n)=>photo(n+'.png')));assert.equal(await page.locator('.upload-preview').count(),5);assert.match(await page.textContent('#referencias-estado'),/hasta 5/);await context.close();
  });
  await test('WhatsApp con fotos sube referencias y pone los enlaces en el mensaje',async()=>{
-  const {page,context}=await session();await quote(page);await page.setInputFiles('#referencias_archivos',[photo('guía.png'),photo('otra.png')]);await enviarPedido(page);
-  await page.waitForFunction(()=>window.__mock.uploads.filter(u=>u.bucket==='referencias').length===2);
+  const {page,context}=await session();await quote(page);await marcarFotoGuia(page,true);await page.setInputFiles('#referencias_archivos',[photo('guía.png'),photo('otra.png')]);
+  await esperarFotosOk(page,2);
+  const antes=await page.evaluate(()=>window.__mock.uploads.length);
+  await enviarPedido(page);
   await page.waitForFunction(()=>window.__opened.some(u=>String(u).includes('wa.me')));
+  assert.equal(await page.evaluate(()=>window.__mock.uploads.length),antes,'no debe volver a subir al enviar');
   const state=await page.evaluate(()=>window.__mock);
   assert.equal(state.uploads.filter(u=>u.bucket==='fotos').length,0);
   assert.equal(state.uploads.length,2);
@@ -131,7 +156,11 @@ let base;
    navigator.canShare=data=>!!(data&&data.files&&data.files.length);
    navigator.share=async data=>{window.__shared.push({files:[...data.files].map(f=>f.name),text:data.text});};
   });
-  await quote(page);await page.setInputFiles('#referencias_archivos',[photo('guía.png'),photo('otra.png')]);await enviarPedido(page);
+  await quote(page);await marcarFotoGuia(page,true);await page.setInputFiles('#referencias_archivos',[photo('guía.png'),photo('otra.png')]);
+  await page.waitForSelector('.upload-preview.is-error');
+  assert.match(await page.locator('.upload-error').first().textContent(),/no se pudo cargar|WhatsApp/i);
+  assert.equal(await page.evaluate(()=>window.__mock.uploads.length),0);
+  await enviarPedido(page);
   await page.waitForFunction(()=>window.__opened.some(u=>String(u).includes('wa.me')));
   assert.equal(await page.evaluate(()=>window.__mock.uploads.length),0);
   const link=await page.evaluate(()=>window.__opened.find(u=>String(u).includes('wa.me')));
@@ -140,7 +169,7 @@ let base;
   assert.deepEqual(await page.evaluate(()=>window.__popups),[]);
   assert.equal(await page.locator('#whatsapp-continuar').isVisible(),true);
   assert.equal(await page.locator('#referencias-compartir').isVisible(),true);
-  assert.match(await page.textContent('#referencias-estado'),/No se pudo subir/);
+  assert.match(await page.textContent('#referencias-estado'),/100%|WhatsApp|chat/);
   await page.locator('#referencias-compartir').click();await page.waitForFunction(()=>window.__shared.length===1);
   assert.deepEqual(await page.evaluate(()=>window.__shared[0].files),['referencia-1.png','referencia-2.png']);await context.close();
  });
@@ -151,7 +180,9 @@ let base;
   const attempted=[];
   await page.route(/wa\.me|api\.whatsapp\.com/,route=>{attempted.push(route.request().url());return route.abort();});
   await quote(page);
+  await marcarFotoGuia(page,true);
   await page.setInputFiles('#referencias_archivos',[photo('guia.png')]);
+  await esperarFotosOk(page,1);
   await enviarPedido(page);
   await page.waitForFunction(()=>window.__opened.some(u=>String(u).includes('wa.me')));
   const intercepted=await page.evaluate(()=>({popups:window.__popups.slice(),opened:window.__opened.slice()}));
@@ -174,6 +205,38 @@ let base;
   assert.ok(new URL(page.url()).pathname.endsWith('/index.html')||new URL(page.url()).pathname.endsWith('/'));
   await context.close();
  });
+ await test('La foto se sube al elegirla, el 100% confirma y no se envía a mitad de carga',async()=>{
+  const {page,context}=await session({slowReference:700});
+  await quote(page);await marcarFotoGuia(page,true);
+  await page.setInputFiles('#referencias_archivos',[photo('guia.png')]);
+  await page.waitForFunction(()=>window.referenciasSubiendo && window.referenciasSubiendo());
+  await enviarPedido(page);
+  assert.equal(await page.evaluate(()=>window.__opened.filter(u=>String(u).includes('wa.me')).length),0);
+  assert.match(await page.textContent('#referencias-estado'),/Esperá|terminen|cargar/i);
+  await esperarFotosOk(page,1);
+  assert.match(await page.locator('.upload-preview.is-ok .upload-pct').textContent(),/100%/);
+  assert.equal(await page.locator('.upload-preview.is-ok .upload-check').count(),1);
+  await enviarPedido(page);
+  await page.waitForFunction(()=>window.__opened.some(u=>String(u).includes('wa.me')));
+  const text=new URL(await page.evaluate(()=>window.__opened.find(u=>String(u).includes('wa.me')))).searchParams.get('text');
+  assert.match(text,/https:\/\/example\.com\/referencias\/pedidos\//);
+  assert.ok(!/Te envío/.test(text));
+  await context.close();
+ });
+ await test('Si la carga falla, el resumen recuerda enviar la foto por WhatsApp',async()=>{
+  const {page,context}=await session({failReference:true});
+  await quote(page);await marcarFotoGuia(page,true);
+  await page.setInputFiles('#referencias_archivos',[photo('guia.png')]);
+  await page.waitForSelector('.upload-preview.is-error');
+  assert.match(await page.locator('.upload-error').textContent(),/WhatsApp/i);
+  await page.evaluate(()=>{ if(window.AsistentePedido) AsistentePedido.abrir(); });
+  await page.waitForSelector('#asistente-pedido:not([hidden]) #asistente-opciones .guia-card[data-value=oleo]');
+  await elegirAsistente(page,'oleo');
+  await page.evaluate(()=>window.AsistentePedido.irA('resumen'));
+  await page.waitForSelector('#foto-guia-aviso');
+  assert.match(await page.textContent('#foto-guia-aviso'),/100%|WhatsApp/i);
+  await context.close();
+ });
  await test('En el resumen del asistente, Enviar pedido es la única acción de WhatsApp',async()=>{
   const {page,context}=await session();
   await page.setViewportSize({width:412,height:915});
@@ -188,8 +251,7 @@ let base;
   await page.waitForSelector('#tamano_predefinido');
   await page.selectOption('#tamano_predefinido','30x40');
   await siguienteAsistente(page);
-  await page.waitForSelector('#fotos_referencia');
-  await page.selectOption('#fotos_referencia','No, necesito asesoramiento');
+  await page.waitForSelector('#fotos_guia');
   await siguienteAsistente(page);
   await page.waitForSelector('#envio_nombre');
   await page.fill('#envio_nombre','Prueba local');
@@ -247,7 +309,7 @@ let base;
     await page.selectOption('#tamano_predefinido','30x40');
     await siguienteAsistente(page);
     await page.waitForFunction(()=>location.hash==='#cotizacion/fotos');
-    await page.selectOption('#fotos_referencia','No, necesito asesoramiento');
+    await page.waitForSelector('#fotos_guia');
     await siguienteAsistente(page);
     await page.waitForFunction(()=>location.hash==='#cotizacion/datos');
     await page.waitForSelector('#asistente-pedido:not([hidden]) label[for="envio_nombre"], #asistente-extra #envio_nombre');
@@ -546,8 +608,8 @@ let base;
   await page.waitForSelector('#asistente-extra #vista-escala svg, #vista-escala svg');
   assert.match(await page.locator('#vista-escala').textContent(),/1,70|1\.70|Persona/);
   await siguienteAsistente(page);
-  await page.waitForSelector('#fotos_referencia');
-  await page.selectOption('#fotos_referencia','No, necesito asesoramiento');await siguienteAsistente(page);
+  await page.waitForSelector('#fotos_guia');
+  await siguienteAsistente(page);
   await page.fill('#envio_nombre','Prueba local');await siguienteAsistente(page);
   await page.waitForSelector('#asistente-pedido #enviar-obra, .asistente-pie #enviar-obra, #asistente-extra #enviar-obra');
   assert.match(await page.locator('#asistente-precio, #precioFinal').first().textContent(),/1\.920\.000|1920000|1.920.000/);
@@ -566,7 +628,7 @@ let base;
   await elegirAsistente(page,'Fibra');await siguienteAsistente(page);
   await page.waitForFunction(()=>document.getElementById('tipo_escultura').value==='Busto');
   await siguienteAsistente(page);
-  await page.selectOption('#fotos_referencia','No, necesito asesoramiento');await siguienteAsistente(page);
+  await siguienteAsistente(page);
   await page.fill('#envio_nombre','Prueba escultura');await siguienteAsistente(page);
   assert.match(await page.locator('#asistente-pedido').textContent(),/Escultura|Busto|IVA incluido/);
 
@@ -578,7 +640,7 @@ let base;
   await page.waitForSelector('#asistente-extra #mural_ancho, #mural_ancho');
   await page.evaluate(()=>{if(window.setUnidad)setUnidad('m');});await page.fill('#mural_ancho','3');await page.fill('#mural_alto','2');await page.evaluate(()=>{if(window.calcular)calcular();});
   await siguienteAsistente(page);
-  await page.selectOption('#fotos_referencia','No, necesito asesoramiento');await siguienteAsistente(page);
+  await siguienteAsistente(page);
   await page.fill('#envio_nombre','Prueba mural');await siguienteAsistente(page);
   assert.match(await page.locator('#asistente-pedido').textContent(),/consultar|Mural/i);
   assert.deepEqual(errors,[]);await context.close();
@@ -1017,9 +1079,9 @@ let base;
   await page.waitForSelector('#tamano_predefinido');
   await page.selectOption('#tamano_predefinido','30x40');
   await siguienteAsistente(page);
-  await page.waitForSelector('#fotos_referencia');
+  await page.waitForSelector('#fotos_guia');
   assert.equal(await page.locator('#asistente-opciones .guia-card[data-value=SinMarco]').count(),0);
-  await page.selectOption('#fotos_referencia','No, necesito asesoramiento'); await siguienteAsistente(page);
+  await siguienteAsistente(page);
   await page.waitForSelector('#envio_nombre');
   await page.fill('#envio_nombre','Prueba local'); await siguienteAsistente(page);
   await page.waitForSelector('#asistente-pedido .nota-enmarcado');

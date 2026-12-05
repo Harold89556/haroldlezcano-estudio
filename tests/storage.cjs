@@ -98,14 +98,54 @@ export function createClient(url,key,options){
  assert.match(result,/cuenta administradora/);
  await page.evaluate(async()=>{await api.signOutStorage();});assert.equal(await page.evaluate(()=>state.signouts),1);
  
- result=await page.evaluate(async()=>{
-  state.upload=null;state.bucket=null;
+ await page.evaluate(()=>{
+  window.__xhrLog=[];
+  class FakeXHR{
+    constructor(){this.upload={onprogress:null};this.status=0;this.responseText='';this._headers={};}
+    open(method,url){this.method=method;this.url=url;}
+    setRequestHeader(k,v){this._headers[k]=v;}
+    send(body){
+      window.__xhrLog.push({method:this.method,url:this.url,headers:this._headers,type:body&&body.type,size:body&&body.size});
+      const ev=(loaded,total)=>{ if(this.upload.onprogress) this.upload.onprogress({lengthComputable:true,loaded,total}); };
+      ev(10,100); ev(50,100); ev(100,100);
+      this.status=window.state.xhrStatus||200;
+      this.responseText=this.status>=200&&this.status<300?'{"Key":"referencias/pedidos/1.webp"}':'{"message":"storage fail"}';
+      queueMicrotask(()=>{ if(this.onload) this.onload(); });
+    }
+  }
+  window.XMLHttpRequest=FakeXHR;
+  const origFetch=window.fetch;
+  window.fetch=async(url,opts)=>{
+    const u=String(url);
+    window.state.fetchCalls=(window.state.fetchCalls||[]).concat([{url:u,method:(opts&&opts.method)||'GET'}]);
+    if(window.state.failVerify) return {ok:false,status:404};
+    if(u.includes('/storage/v1/object/public/referencias/')) return {ok:true,status:200};
+    return origFetch?origFetch(url,opts):{ok:false,status:0};
+  };
+});
+result=await page.evaluate(async()=>{
+  state.upload=null;state.bucket=null;state.xhrStatus=200;state.failVerify=false;state.fetchCalls=[];
   const progress=[];const url=await api.uploadReference(new File(['x'],'ref.webp',{type:'image/webp'}),'pedidos/11111111-1111-4111-8111-111111111111/1.webp',p=>progress.push(p));
-  return {url,progress,upload:state.upload,bucket:state.bucket};
- });
- assert.equal(result.bucket,'referencias');
- assert.equal(result.url,'https://fbeihokebuekvqsfvnjv.supabase.co/storage/v1/object/public/referencias/pedidos/11111111-1111-4111-8111-111111111111/1.webp');
- assert.deepEqual(result.progress,[10,90,100]);
+  return {url,progress,xhr:window.__xhrLog[0],fetches:state.fetchCalls};
+});
+assert.ok(result.xhr && result.xhr.url.includes('/storage/v1/object/referencias/pedidos/11111111-1111-4111-8111-111111111111/1.webp'));
+assert.match(result.xhr.headers.Authorization||result.xhr.headers.authorization||'',/Bearer /);
+assert.equal(result.url,'https://fbeihokebuekvqsfvnjv.supabase.co/storage/v1/object/public/referencias/pedidos/11111111-1111-4111-8111-111111111111/1.webp');
+assert.ok(result.progress.some(p=>p>0&&p<100),'el progreso real reporta valores intermedios');
+assert.equal(result.progress.at(-1),100);
+assert.ok(result.fetches.some(f=>/object\/public\/referencias\//.test(f.url)));
+result=await page.evaluate(async()=>{
+  state.xhrStatus=500;
+  try{await api.uploadReference(new File(['x'],'ref.webp',{type:'image/webp'}),'pedidos/11111111-1111-4111-8111-111111111111/2.webp',()=>{});return 'ok';}
+  catch(e){return e.message;}
+});
+assert.match(result,/storage fail|Error 500/);
+result=await page.evaluate(async()=>{
+  state.xhrStatus=200;state.failVerify=true;
+  try{await api.uploadReference(new File(['x'],'ref.webp',{type:'image/webp'}),'pedidos/11111111-1111-4111-8111-111111111111/3.webp',()=>{});return 'ok';}
+  catch(e){return e.message;}
+});
+assert.match(result,/no quedó disponible|disponible/);
  for(const bad of ['pedidos/no-uuid/1.webp','galeria/x/1.webp','pedidos/11111111-1111-4111-8111-111111111111/9.webp']){
   assert.match(await page.evaluate(async bad=>{try{await api.uploadReference(new File(['x'],'a.webp',{type:'image/webp'}),bad);}catch(e){return e.message;}},bad),/Ruta de referencia/);
  }

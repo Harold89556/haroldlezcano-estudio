@@ -110,20 +110,63 @@ export async function deleteGalleryItem(item) {
  }
 }
 
+function referenciaPublicUrl(path) {
+ return supabaseConfig.url.replace(/\/$/,'') + '/storage/v1/object/public/referencias/' + path;
+}
+function mensajeErrorSubida(xhr) {
+ try {
+  const j = JSON.parse(xhr.responseText || '');
+  return j.message || j.error || j.msg || ('Error ' + xhr.status);
+ } catch {
+  return xhr.status ? ('Error ' + xhr.status) : 'No se pudo subir la foto.';
+ }
+}
+async function confirmarUrlPublica(url) {
+ if (!httpsURL(url)) throw Error('No se obtuvo un enlace HTTPS válido.');
+ const intentar = async (method) => {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl && setTimeout(() => ctrl.abort(), 12000);
+  try {
+   const res = await fetch(url, { method, cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+   return !!(res && res.ok);
+  } finally { if (timer) clearTimeout(timer); }
+ };
+ if (await intentar('HEAD').catch(() => false)) return true;
+ if (await intentar('GET').catch(() => false)) return true;
+ throw Error('La foto no quedó disponible en el sitio.');
+}
 export async function uploadReference(file, path, progress) {
  checkImage(file);
  if(!/^image\/(jpeg|png|webp)$/i.test(file.type)) throw Error('La foto de referencia debe ser JPG, PNG o WEBP.');
  if(typeof path!=='string' || !/^pedidos\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[1-5]\.(webp|jpg|jpeg|png)$/.test(path)) throw Error('Ruta de referencia no permitida.');
- const client=await getStorageClient();
- const bucket=client.storage.from('referencias');
- progress?.(10);
- const {error}=await bucket.upload(path,file,{upsert:false,contentType:file.type.toLowerCase(),cacheControl:'3600'});
- if(error) throw error;
- progress?.(90);
- const {data}=bucket.getPublicUrl(path);
- if(!httpsURL(data.publicUrl)) throw Error('No se obtuvo un enlace HTTPS válido.');
+ const base = supabaseConfig.url.replace(/\/$/,'');
+ const endpoint = base + '/storage/v1/object/referencias/' + path;
+ const publicUrl = referenciaPublicUrl(path);
+ await new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', endpoint);
+  xhr.setRequestHeader('Authorization', 'Bearer ' + supabaseConfig.publishableKey);
+  xhr.setRequestHeader('apikey', supabaseConfig.publishableKey);
+  xhr.setRequestHeader('Content-Type', (file.type || 'image/webp').toLowerCase());
+  xhr.setRequestHeader('x-upsert', 'false');
+  xhr.setRequestHeader('cache-control', '3600');
+  xhr.upload.onprogress = (event) => {
+   if (event.lengthComputable && event.total > 0) {
+    progress?.(Math.max(0, Math.min(95, Math.round((event.loaded / event.total) * 95))));
+   }
+  };
+  xhr.onload = () => {
+   if (xhr.status >= 200 && xhr.status < 300) resolve();
+   else reject(Error(mensajeErrorSubida(xhr)));
+  };
+  xhr.onerror = () => reject(Error('No se pudo conectar para subir la foto.'));
+  xhr.onabort = () => reject(Error('Se canceló la subida.'));
+  xhr.send(file);
+ });
+ progress?.(96);
+ await confirmarUrlPublica(publicUrl);
  progress?.(100);
- return data.publicUrl;
+ return publicUrl;
 }
 export async function uploadImage(file, path, progress) {
  checkImage(file);

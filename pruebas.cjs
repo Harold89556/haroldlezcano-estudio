@@ -291,7 +291,7 @@ test('26. Idioma y moneda del país, sin mostrar porcentajes al cliente',()=>{
   a.w.calcular();
   const txt=a.price();
   assert.ok(/US\$|USD/.test(txt),txt);
-  assert.ok(!/%/.test(a.d.getElementById('tab-cotizacion').textContent));
+  assert.ok(!/%/.test(a.d.getElementById('tab-cotizacion').textContent.replace(/100\s*%/g,'')));
   a.w.EstudioI18n.setIdioma('es',{manual:true});
   a.w.EstudioI18n.setPais('PY');
 });
@@ -369,7 +369,7 @@ test('28. Guías distintas por tipo de escultura, hierro soldado y peso de chapa
   assert.match(a.price(),/A consultar con el artista/);
   const mats=[...a.d.querySelectorAll('#material_escultura option')].map(o=>o.value);
   assert.ok(mats.includes('Chapa')&&mats.includes('Chatarra'));
-  assert.ok(!/%/.test(a.d.getElementById('tab-cotizacion').textContent));
+  assert.ok(!/%/.test(a.d.getElementById('tab-cotizacion').textContent.replace(/100\s*%/g,'')));
   const ok=a.w.EstudioDatos.validatePrices(a.w.EstudioDatos.clone(precios));
   assert.equal(ok.materialesEscultura.Chapa,1.25);
 });
@@ -1310,6 +1310,29 @@ test('43. Escultura: el material sigue el tipo, las fotos no se rompen ni se rep
   W.irA('tamano');
   assert.match(a.d.getElementById('asistente-precio-vivo').textContent,/\d/);
   assert.equal(a.d.getElementById('asistente-iva').hidden,false);
+});
+
+test('44. Foto guía: la casilla oculta el botón y los textos están en 11 idiomas',()=>{
+  const a=iniciar();a.listo();
+  const check=a.d.getElementById('fotos_guia');
+  const zona=a.d.getElementById('referencias-zona');
+  const btn=a.d.querySelector('label[for="referencias_archivos"]');
+  assert.ok(check && zona && btn);
+  assert.equal(check.checked,false);
+  assert.equal(zona.hidden,true);
+  assert.equal(a.d.getElementById('fotos_referencia').value,'No, necesito asesoramiento');
+  check.checked=true;check.dispatchEvent(new a.w.Event('change',{bubbles:true}));
+  assert.equal(zona.hidden,false);
+  assert.equal(a.d.getElementById('fotos_referencia').value,'Sí, quiero cargar fotos de guía');
+  check.checked=false;check.dispatchEvent(new a.w.Event('change',{bubbles:true}));
+  assert.equal(zona.hidden,true);
+  assert.equal(a.d.getElementById('fotos_referencia').value,'No, necesito asesoramiento');
+  const langs=['es','en','pt','fr','it','de','zh','ja','ko','hi','ru'];
+  const keys=['form.tengoFotoGuia','form.tengoFotoObra','form.subirFoto','form.fotoListo','form.fotoFallo','form.fotoReintentar','form.fotoEsperar','form.fotoAvisoResumen','form.fotoSubiendo'];
+  for(const lang of langs){
+    const have=new Set(a.w.EstudioI18n.claves(lang));
+    for(const k of keys) assert.ok(have.has(k), lang+' falta '+k);
+  }
 });
 
 console.log(JSON.stringify(results,null,2));fs.writeFileSync(path.join(base,'resultados-pruebas.json'),JSON.stringify(results,null,2));

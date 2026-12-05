@@ -8,19 +8,80 @@
  let references = [];
  let uploading = false;
  let lockedControls = [];
+ let pedidoId = '';
+ const SI_FOTO = 'Sí, quiero cargar fotos de guía';
+ const NO_FOTO = 'No, necesito asesoramiento';
  function lockQuote(value) {
   if(value) { lockedControls=[...document.querySelectorAll('#tab-cotizacion input,#tab-cotizacion select,#tab-cotizacion textarea,#tab-cotizacion button,#sticky-footer input,#sticky-footer select,#sticky-footer button')].map(control=>[control,control.disabled]);for(const [control] of lockedControls)control.disabled=true; }
   else {for(const [control,disabled] of lockedControls)control.disabled=disabled;lockedControls=[];}
  }
- const status = text => { $('referencias-estado').textContent = text; };
+ const status = text => { const el=$('referencias-estado'); if(el) el.textContent = text; };
  const photoChoice = $('fotos_referencia');
+ const photoCheck = $('fotos_guia');
  const picker = $('referencias_archivos');
+ const uploadZone = $('referencias-zona');
  const shareBtn = $('referencias-compartir');
- const hideWhatsAppActions = () => { $('whatsapp-continuar').hidden = true; shareBtn.hidden = true; };
+ const hideWhatsAppActions = () => { const c=$('whatsapp-continuar'); if(c) c.hidden = true; if(shareBtn) shareBtn.hidden = true; };
+ function tFoto(key, fallback, vars) {
+  if (window.EstudioI18n && typeof EstudioI18n.t === 'function') {
+   const s = EstudioI18n.t(key, vars || {});
+   if (s && s !== key) return s;
+  }
+  if (vars && fallback) return String(fallback).replace(/\{(\w+)\}/g, (_,k)=> vars[k] != null ? String(vars[k]) : '');
+  return fallback || key;
+ }
+ function fotoMarcada() { return !!(photoCheck && photoCheck.checked); }
+ function referenciasSubiendo() { return references.some(r => r.status==='uploading' || r.status==='queued'); }
+ function fotosListas() { return references.filter(r => r.status==='ok' && r.url); }
+ function fotosFallidas() { return references.filter(r => r.status==='error'); }
+ function refreshAcciones() {
+  const root = document.getElementById('asistente-pedido');
+  if (root && !root.hidden) root.dispatchEvent(new Event('change', {bubbles:true}));
+ }
+ function syncBloqueoEnvio() {
+  uploading = referenciasSubiendo();
+  const btn = $('enviar-obra');
+  if (btn && btn.getAttribute('aria-busy') !== 'true') btn.disabled = uploading;
+  refreshAcciones();
+ }
+ function pedidoReferencia() {
+  if (!pedidoId) {
+   if (crypto.randomUUID) pedidoId = crypto.randomUUID();
+   else pedidoId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+    const r = Math.random() * 16 | 0;
+    return (ch === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+   });
+  }
+  return pedidoId;
+ }
+ function siguienteSlot() {
+  const used = new Set(references.map(r => r.slot).filter(Boolean));
+  for (let i = 1; i <= 5; i++) if (!used.has(i)) return i;
+  return null;
+ }
+ function vaciarReferencias() {
+  references.forEach(item => { if (item.preview) URL.revokeObjectURL(item.preview); });
+  references = [];
+  pedidoId = '';
+  renderPreviews();
+ }
+ function aplicarCasilla(fromUser) {
+  const on = fotoMarcada();
+  if (photoChoice) photoChoice.value = on ? SI_FOTO : NO_FOTO;
+  if (uploadZone) uploadZone.hidden = !on;
+  if (!on) {
+   vaciarReferencias();
+   hideWhatsAppActions();
+   if (fromUser) status('');
+  }
+  if (typeof errorCampo === 'function') errorCampo('fotos_referencia','');
+  if (typeof calcular === 'function') calcular();
+  syncBloqueoEnvio();
+ }
  function referenceFiles() {
-  return references.map((item, n) => {
+  return references.filter(item => item.status !== 'ok').map((item, n) => {
    const raw = (item.file.name.split('.').pop() || 'jpg').toLowerCase();
-   const ext = /^[a-z0-9]{1,5}$/.test(raw) ? raw : 'jpg';
+   const ext = /^[a-zA-Z0-9]{1,5}$/.test(raw) ? raw : 'jpg';
    return new File([item.file], 'referencia-' + (n + 1) + '.' + ext, { type: item.file.type || 'image/jpeg' });
   });
  }
@@ -28,13 +89,21 @@
   try { return !!(files.length && navigator.canShare && navigator.canShare({ files, text })); }
   catch { return false; }
  }
- function withPhotoNote(text) {
-  if (!references.length) return text;
-  return text + '\n📸 Te envío ' + (references.length === 1 ? 'la foto de referencia' : 'las ' + references.length + ' fotos de referencia') + ' en este chat.\n';
+ function withPhotoNote(text, count) {
+  const n = count == null ? (fotosFallidas().length || references.length) : count;
+  if (!n) return text;
+  return text + '\n📸 Te envío ' + (n === 1 ? 'la foto de referencia' : 'las fotos de referencia') + ' en este chat, porque no ' + (n===1?'llegó':'llegaron') + ' a cargarse al 100%.\n';
  }
  function withPhotoLinks(text, urls) {
   if (!urls.length) return text;
   return text + '\n📸 *Foto' + (urls.length===1?'':'s') + ' de referencia:*\n' + urls.map((u,i)=> (urls.length>1? (i+1)+'. ' : '') + u).join('\n') + '\n';
+ }
+ function mensajeConFotos(text) {
+  const ok = fotosListas();
+  const failed = fotosFallidas();
+  let msg = ok.length ? withPhotoLinks(text, ok.map(r => r.url)) : text;
+  if (failed.length) msg = withPhotoNote(msg, failed.length);
+  return msg;
  }
  async function compressReference(file) {
   const maxSide = 2000;
@@ -101,106 +170,165 @@
    btn.setAttribute('aria-busy', 'true');
    if (label) btn.textContent = label;
   } else {
-   btn.disabled = false;
+   btn.disabled = referenciasSubiendo();
    btn.removeAttribute('aria-busy');
    btn.textContent = etiquetaEnviar();
    delete btn.dataset.etiqueta;
   }
  }
- window.sitioActual = data.clone(defaults.sitio);
- let seed = [...document.querySelectorAll('#mainGallery .gallery-item')].map((button, order) => ({
-  id: button.dataset.galleryId, category:[...button.classList].find(c => c !== 'gallery-item'),
-  url:button.querySelector('img').src, alt:button.querySelector('img').alt,
-  caption:'', order, cover:button.dataset.cover==='true', hidden:false, storagePath:''
- }));
- let categories = data.clone(defaults.categorias);
- let gallery = seed;
  function renderPreviews() {
-  $('referencias-previews').replaceChildren();
+  const box = $('referencias-previews');
+  if (!box) return;
+  box.replaceChildren();
   references.forEach((item, n) => {
-   const card = document.createElement('div');card.className = 'upload-preview';
-   const img = document.createElement('img');img.src=item.preview;img.alt='Vista previa de la referencia ' + (n+1);
-   const label = document.createElement('span');label.textContent=item.file.name;
-   const remove = document.createElement('button');remove.type='button';remove.textContent='Quitar';remove.disabled=uploading;
-   remove.setAttribute('aria-label', 'Quitar ' + item.file.name);
-   remove.onclick = () => { URL.revokeObjectURL(item.preview); references=references.filter(r=>r!==item); renderPreviews(); hideWhatsAppActions(); status('Imagen quitada.'); };
-   card.append(img,label,remove);$('referencias-previews').append(card);
+   const card = document.createElement('div');
+   card.className = 'upload-preview' + (item.status==='ok'?' is-ok':'') + (item.status==='error'?' is-error':'');
+   const img = document.createElement('img'); img.src=item.preview; img.alt='Vista previa de la referencia ' + (n+1);
+   const label = document.createElement('span'); label.textContent=item.file.name;
+   const bar = document.createElement('div'); bar.className='upload-progress'; bar.setAttribute('aria-hidden','true');
+   const fill = document.createElement('i'); fill.style.width = Math.max(0, Math.min(100, item.progress||0)) + '%';
+   bar.append(fill);
+   const pct = document.createElement('div'); pct.className='upload-pct';
+   const shown = Math.max(0, Math.min(100, item.progress||0));
+   if (item.status==='ok') {
+    pct.innerHTML = tFoto('form.fotoListo','Cargó al 100%') + ' <span class="upload-check" aria-hidden="true">✓</span>';
+   } else if (item.status==='error') {
+    pct.textContent = shown ? shown + '%' : '';
+   } else {
+    pct.textContent = (item.status==='uploading' || item.status==='queued') ? (tFoto('form.fotoSubiendo','Subiendo…') + ' ' + shown + '%') : (shown + '%');
+   }
+   card.append(img, label, bar, pct);
+   if (item.status==='error') {
+    const err = document.createElement('p'); err.className='upload-error';
+    err.textContent = tFoto('form.fotoFallo','No se pudo cargar esta foto. Cuando se abra el chat de WhatsApp, envialá ahí.');
+    const retry = document.createElement('button'); retry.type='button'; retry.className='btn-reintentar';
+    retry.textContent = tFoto('form.fotoReintentar','Reintentar');
+    retry.onclick = () => { startUpload(item); };
+    card.append(err, retry);
+   }
+   const remove = document.createElement('button');
+   remove.type='button';
+   remove.textContent=tFoto('comun.quitar','Quitar');
+   remove.disabled = item.status==='uploading' || item.status==='queued';
+   remove.setAttribute('aria-label', tFoto('comun.quitar','Quitar') + ' ' + item.file.name);
+   remove.onclick = () => {
+    if (item.preview) URL.revokeObjectURL(item.preview);
+    references=references.filter(r=>r!==item);
+    renderPreviews();
+    hideWhatsAppActions();
+    status('Imagen quitada.');
+    syncBloqueoEnvio();
+   };
+   card.append(remove);
+   box.append(card);
   });
  }
- picker.addEventListener('change', () => {
+ async function startUpload(item) {
+  if (!item || !fotoMarcada()) return;
+  item.status = 'uploading';
+  item.progress = item.progress || 0;
+  item.error = '';
+  renderPreviews();
+  syncBloqueoEnvio();
+  try {
+   const compressed = await compressReference(item.file);
+   if (compressed.size > 8*1024*1024) throw Error('La foto comprimida supera 8 MB.');
+   if (!item.slot) item.slot = siguienteSlot();
+   if (!item.slot) throw Error('Podés cargar hasta 5 imágenes.');
+   const ext = (compressed.type||'').includes('jpeg') ? 'jpg' : 'webp';
+   const path = 'pedidos/' + pedidoReferencia() + '/' + item.slot + '.' + ext;
+   item.path = path;
+   const api = await firebase();
+   const url = await api.uploadReference(compressed, path, p => {
+    item.progress = Math.max(0, Math.min(99, Number(p)||0));
+    renderPreviews();
+   });
+   if (!url) throw Error('La foto no quedó disponible en el sitio.');
+   item.url = url;
+   item.progress = 100;
+   item.status = 'ok';
+   status(tFoto('form.fotoListo','Cargó al 100%'));
+  } catch (error) {
+   item.status = 'error';
+   if (item.progress >= 100) item.progress = 0;
+   item.error = (error && error.message) ? error.message : 'sin conexión';
+   status(tFoto('form.fotoFallo','No se pudo cargar esta foto. Cuando se abra el chat de WhatsApp, envialá ahí.'));
+  } finally {
+   renderPreviews();
+   syncBloqueoEnvio();
+  }
+ }
+ if (picker) picker.addEventListener('change', () => {
+  if (!fotoMarcada()) {
+   if (photoCheck) photoCheck.checked = true;
+   aplicarCasilla(false);
+  }
   const errors = [];
-  // Las vistas previas nunca dependen de Firebase ni de su CDN.
   for (const file of picker.files) {
-   if (references.length >= 5) { errors.push('Podés cargar hasta 5 imágenes.');break; }
-   if (!/^image\/(jpeg|png|webp|gif|avif|heic|heif|bmp|tiff)$/i.test(file.type)) { errors.push(file.name + ': formato no compatible. Usá JPG, PNG, WEBP, GIF, AVIF, HEIC o TIFF.');continue; }
-   if (!file.size || file.size > 8*1024*1024) { errors.push(file.name + ': el límite es 8 MB por imagen.');continue; }
+   if (references.length >= 5) { errors.push('Podés cargar hasta 5 imágenes.'); break; }
+   if (!/^image\/(jpeg|png|webp|gif|avif|heic|heif|bmp|tiff)$/i.test(file.type)) { errors.push(file.name + ': formato no compatible. Usá JPG, PNG, WEBP, GIF, AVIF, HEIC o TIFF.'); continue; }
+   if (!file.size || file.size > 8*1024*1024) { errors.push(file.name + ': el límite es 8 MB por imagen.'); continue; }
    if (references.some(r=>r.file.name===file.name && r.file.size===file.size && r.file.lastModified===file.lastModified)) continue;
-   references.push({file, preview:URL.createObjectURL(file), url:null, path:null});
+   const item = {file, preview:URL.createObjectURL(file), url:null, path:null, slot:null, status:'queued', progress:0};
+   references.push(item);
+   startUpload(item);
   }
   picker.value='';
-  if (references.length) photoChoice.value='Sí, quiero cargar fotos de guía';
   hideWhatsAppActions();
-  renderPreviews();status(errors.join(' ') || 'Fotos listas. Al continuar se suben y el mensaje de WhatsApp lleva el enlace.');
+  renderPreviews();
+  status(errors.join(' ') || (references.some(r=>r.status==='uploading'||r.status==='queued') ? tFoto('form.fotoSubiendo','Subiendo…') : ''));
+  syncBloqueoEnvio();
  });
- photoChoice.addEventListener('change', () => {
-  hideWhatsAppActions();
-  if (references.length && photoChoice.value==='No, necesito asesoramiento') {
-   photoChoice.value='Sí, quiero cargar fotos de guía';
-   status('Si preferís pedir asesoramiento sin fotos, quitá primero las imágenes seleccionadas.');
+ if (photoCheck) photoCheck.addEventListener('change', () => aplicarCasilla(true));
+ if (photoChoice) photoChoice.addEventListener('change', () => {
+  const yes = photoChoice.value === SI_FOTO;
+  if (photoCheck && photoCheck.checked !== yes) {
+   photoCheck.checked = yes;
+   aplicarCasilla(true);
   }
+  hideWhatsAppActions();
  });
+ aplicarCasilla(false);
+ window.referenciasSubiendo = referenciasSubiendo;
+ window.referenciasResumen = function() {
+  return {
+   marcada: fotoMarcada(),
+   urls: fotosListas().map(r => r.url),
+   failed: fotosFallidas().length,
+   pending: referenciasSubiendo()
+  };
+ };
  window.enviarObra = async function() {
-  if (uploading || !validarObra()) return;
-  if (photoChoice.value==='Sí, quiero cargar fotos de guía' && !references.length) {
-   errorCampo('fotos_referencia','Cargá al menos una imagen o elegí que necesitás asesoramiento.');picker.focus();return;
-  }
-  const text = prepararMensajeObra();if (!text) return;
-  hideWhatsAppActions();
-  if (!references.length) {
-   const url = whatsappUrl(text);
-   if (!openWhatsAppSafely(url)) revealWhatsApp(url, false);
-   status('Revisá el mensaje en WhatsApp antes de enviarlo.');
+  if (referenciasSubiendo()) {
+   status(tFoto('form.fotoEsperar','Esperá a que terminen de cargar las fotos.'));
+   if (typeof errorCampo === 'function') errorCampo('fotos_referencia', tFoto('form.fotoEsperar','Esperá a que terminen de cargar las fotos.'));
    return;
   }
-  uploading = true;
-  const subiendo = (i) => 'Subiendo foto ' + i + ' de ' + references.length + '…';
-  setEnviando(true, subiendo(1));
-  lockQuote(true);
-  const links = [];
-  try {
-   const api = await firebase();
-   const pedido = (crypto.randomUUID && crypto.randomUUID()) || (api.newId());
-   for (let i = 0; i < references.length; i++) {
-    status(subiendo(i+1));
-    setEnviando(true, subiendo(i+1));
-    const compressed = await compressReference(references[i].file);
-    if (compressed.size > 8*1024*1024) throw Error('La foto comprimida supera 8 MB.');
-    const ext = (compressed.type||'').includes('jpeg') ? 'jpg' : 'webp';
-    const path = 'pedidos/' + pedido + '/' + (i+1) + '.' + ext;
-    const url = await api.uploadReference(compressed, path, p => { if (p>=90) status(subiendo(i+1)); });
-    links.push(url); references[i].url = url; references[i].path = path;
-   }
-   const message = withPhotoLinks(text, links);
-   const wa = whatsappUrl(message);
-   status('Se abrió WhatsApp con el pedido y el enlace de ' + (links.length===1?'tu foto':'tus fotos') + ' de referencia. Revisá el mensaje antes de enviarlo.');
-   if (!openWhatsAppSafely(wa)) revealWhatsApp(wa, false);
-  } catch (error) {
-   const message = withPhotoNote(text);
-   const wa = whatsappUrl(message);
-   const sharable = canSharePhotos(referenceFiles(), message);
+  if (!validarObra()) return;
+  const text = prepararMensajeObra(); if (!text) return;
+  hideWhatsAppActions();
+  const failed = fotosFallidas();
+  const ok = fotosListas();
+  const include = fotoMarcada();
+  const message = include ? mensajeConFotos(text) : text;
+  const wa = whatsappUrl(message);
+  if (failed.length) {
+   const files = referenceFiles();
+   const sharable = canSharePhotos(files, message);
    revealWhatsApp(wa, sharable);
-   openWhatsAppSafely(wa);
-   const why = (error && error.message) ? error.message : 'sin conexión';
-   status('No se pudo subir ' + (references.length===1?'la foto':'las fotos') + ' (' + why + '). Se abrió WhatsApp: enviá ' + (references.length===1?'la imagen':'las imágenes') + ' en ese mismo chat' + (sharable ? ' o usá «Compartir fotos por WhatsApp».' : '.'));
-  } finally {
-   uploading = false; lockQuote(false); setEnviando(false); renderPreviews();
+   const aviso = tFoto('form.fotoAvisoResumen','Si alguna foto no llegó al 100%, envialá en el chat de WhatsApp cuando se abra.');
+   status(aviso);
+  } else if (ok.length) {
+   status('Se abrió WhatsApp con el pedido y el enlace de ' + (ok.length===1?'tu foto':'tus fotos') + ' de referencia. Revisá el mensaje antes de enviarlo.');
+  } else {
+   status('Revisá el mensaje en WhatsApp antes de enviarlo.');
   }
+  if (!openWhatsAppSafely(wa) && !failed.length) revealWhatsApp(wa, false);
  };
-
- shareBtn.addEventListener('click', async () => {
-  if (uploading || !references.length) return;
-  const text = prepararMensajeObra();if (!text) return;
-  const message = withPhotoNote(text);
+ if (shareBtn) shareBtn.addEventListener('click', async () => {
+  if (referenciasSubiendo() || !fotosFallidas().length) return;
+  const text = prepararMensajeObra(); if (!text) return;
+  const message = mensajeConFotos(text);
   const files = referenceFiles();
   if (!canSharePhotos(files, message)) {
    status('Este navegador no puede adjuntar las fotos. Abrí el chat y envialas ahí.');
@@ -216,6 +344,14 @@
  });
  for(const event of ['input','change']) $('tab-cotizacion').addEventListener(event,()=>{hideWhatsAppActions();});
 
+ window.sitioActual = data.clone(defaults.sitio);
+ let seed = [...document.querySelectorAll('#mainGallery .gallery-item')].map((button, order) => ({
+  id: button.dataset.galleryId, category:[...button.classList].find(c => c !== 'gallery-item'),
+  url:button.querySelector('img').src, alt:button.querySelector('img').alt,
+  caption:'', order, cover:button.dataset.cover==='true', hidden:false, storagePath:''
+ }));
+ let categories = data.clone(defaults.categorias);
+ let gallery = seed;
  function direccionEstudio(sitio){
   const txt=(sitio&&sitio.textos)||{};
   let raw=(txt.direccionCurso||txt.contacto||'Las Residentas 460, Fernando de la Mora, Paraguay');
